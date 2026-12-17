@@ -1,0 +1,902 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Новый год">
+<meta name="theme-color" content="#03060e">
+<title>С Новым годом!</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #03060e; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+
+const cv = document.getElementById("c");
+const ctx = cv.getContext("2d");
+
+const TAU = Math.PI * 2;
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const pad2 = (n) => (n < 10 ? "0" : "") + n;
+
+/* палитра хвои: от тени к освещённым кончикам */
+const NEEDLES = ["#06200f", "#082a14", "#0a3418", "#0d4020", "#0f4b25",
+                 "#12582b", "#166a33", "#1c7d3c", "#25944a", "#33a95a"];
+
+/* цвета лампочек: ядро и свечение */
+const BULB = [
+  { core: "#fff3c4", glow: "#ffb347" },
+  { core: "#ffd6d6", glow: "#ff3b3b" },
+  { core: "#d9f4ff", glow: "#3fb8ff" },
+  { core: "#ffe0f5", glow: "#ff4fc8" },
+  { core: "#dcffe4", glow: "#4fe86a" },
+  { core: "#fff8d9", glow: "#ffd75e" }
+];
+
+/* шары: блик, основной тон, тень */
+const ORN = [
+  { hi: "#ffd6da", mid: "#e8263a", lo: "#5c0610" },
+  { hi: "#fff6c8", mid: "#e8b21a", lo: "#6e4700" },
+  { hi: "#d6f4ff", mid: "#2f9fe0", lo: "#06304f" },
+  { hi: "#ffe0f5", mid: "#e868c4", lo: "#63104a" },
+  { hi: "#dcffe9", mid: "#4fce8c", lo: "#0a4a30" },
+  { hi: "#ffffff", mid: "#cfdbe8", lo: "#58677a" }
+];
+
+let W = 0, H = 0, DPR = 1;
+let cx = 0, topY = 0, botY = 0, treeH = 0, halfBase = 0, groundY = 0;
+let starY = 0, starR = 0;
+
+let bgCanvas = null, wireCanvas = null;
+let glowSprites = [], coreSprites = [], ornSprites = [], starGlow = null, sparkGlow = null;
+let twinkles = [], snow = [], bulbs = [], orns = [], garland = [];
+
+let lastT = 0;
+
+/* ---------- вспомогательное ---------- */
+
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+}
+
+function makeGlow(hex) {
+  const S = 96, r = S / 2;
+  const c = document.createElement("canvas");
+  c.width = c.height = S;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(r, r, 0, r, r, r);
+  grd.addColorStop(0, "rgba(255,255,255,0.92)");
+  grd.addColorStop(0.14, rgba(hex, 0.8));
+  grd.addColorStop(0.38, rgba(hex, 0.3));
+  grd.addColorStop(0.7, rgba(hex, 0.08));
+  grd.addColorStop(1, rgba(hex, 0));
+  g.fillStyle = grd;
+  g.fillRect(0, 0, S, S);
+  return c;
+}
+
+function makeCore(hex, glowHex) {
+  const S = 48, r = S / 2;
+  const c = document.createElement("canvas");
+  c.width = c.height = S;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(r * 0.8, r * 0.75, 0, r, r, r * 0.62);
+  grd.addColorStop(0, "#ffffff");
+  grd.addColorStop(0.35, hex);
+  grd.addColorStop(0.82, glowHex);
+  grd.addColorStop(1, rgba(glowHex, 0.55));
+  g.fillStyle = grd;
+  g.beginPath();
+  g.arc(r, r, r * 0.62, 0, TAU);
+  g.fill();
+  return c;
+}
+
+function makeOrn(o) {
+  const S = 128, R = S * 0.46, x = S / 2, y = S / 2;
+  const c = document.createElement("canvas");
+  c.width = c.height = S;
+  const g = c.getContext("2d");
+
+  // основной объём шара
+  let grd = g.createRadialGradient(x - R * 0.38, y - R * 0.42, R * 0.04, x, y, R * 1.02);
+  grd.addColorStop(0, o.hi);
+  grd.addColorStop(0.32, o.mid);
+  grd.addColorStop(0.82, o.mid);
+  grd.addColorStop(1, o.lo);
+  g.fillStyle = grd;
+  g.beginPath();
+  g.arc(x, y, R, 0, TAU);
+  g.fill();
+
+  // отражённый свет снизу
+  grd = g.createRadialGradient(x + R * 0.15, y + R * 0.75, R * 0.02,
+                               x + R * 0.15, y + R * 0.75, R * 0.85);
+  grd.addColorStop(0, "rgba(255,255,255,0.28)");
+  grd.addColorStop(0.5, "rgba(255,255,255,0.05)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.beginPath();
+  g.arc(x, y, R, 0, TAU);
+  g.fill();
+
+  // затемнение по краю
+  grd = g.createRadialGradient(x, y, R * 0.72, x, y, R);
+  grd.addColorStop(0, "rgba(0,0,0,0)");
+  grd.addColorStop(1, "rgba(0,0,0,0.35)");
+  g.fillStyle = grd;
+  g.beginPath();
+  g.arc(x, y, R, 0, TAU);
+  g.fill();
+
+  // блики
+  g.fillStyle = "rgba(255,255,255,0.9)";
+  g.beginPath();
+  g.ellipse(x - R * 0.36, y - R * 0.44, R * 0.17, R * 0.1, -0.65, 0, TAU);
+  g.fill();
+
+  g.fillStyle = "rgba(255,255,255,0.35)";
+  g.beginPath();
+  g.ellipse(x + R * 0.34, y + R * 0.38, R * 0.09, R * 0.05, -0.65, 0, TAU);
+  g.fill();
+
+  return c;
+}
+
+/* ---------- сборка сцены ---------- */
+
+function build() {
+  cx = W / 2;
+  treeH = H * 0.6;
+  topY = H * 0.265;
+  botY = topY + treeH;
+  halfBase = Math.min(treeH * 0.36, W * 0.42);
+  groundY = H * 0.775;
+  starY = topY - Math.max(10, treeH * 0.045);
+  starR = Math.max(11, Math.min(W, H) * 0.024);
+
+  glowSprites = BULB.map((b) => makeGlow(b.glow));
+  coreSprites = BULB.map((b) => makeCore(b.core, b.glow));
+  ornSprites = ORN.map((o) => makeOrn(o));
+  starGlow = makeGlow("#ffd15c");
+  sparkGlow = makeGlow("#ffffff");
+
+  buildGarland();
+  buildOrnaments();
+
+  // фон + задние провода + дерево + звезда
+  bgCanvas = document.createElement("canvas");
+  bgCanvas.width = Math.round(W * DPR);
+  bgCanvas.height = Math.round(H * DPR);
+  const g = bgCanvas.getContext("2d");
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawSky(g);
+  drawGround(g);
+  drawWireLayer(g, false);
+  drawTree(g);
+  drawStar(g);
+
+  // передние провода и патроны
+  wireCanvas = document.createElement("canvas");
+  wireCanvas.width = Math.round(W * DPR);
+  wireCanvas.height = Math.round(H * DPR);
+  const g2 = wireCanvas.getContext("2d");
+  g2.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawWireLayer(g2, true);
+
+  buildSnow();
+  buildTwinkles();
+}
+
+/* ---------- небо и земля ---------- */
+
+function drawSky(g) {
+  const sky = g.createLinearGradient(0, 0, 0, groundY + 20);
+  sky.addColorStop(0, "#03060e");
+  sky.addColorStop(0.45, "#081226");
+  sky.addColorStop(0.8, "#13213b");
+  sky.addColorStop(1, "#1b2c49");
+  g.fillStyle = sky;
+  g.fillRect(0, 0, W, H);
+
+  // луна с ореолом
+  const mx = W * 0.83, my = H * 0.13, mr = Math.max(20, Math.min(W, H) * 0.035);
+  const mg = g.createRadialGradient(mx, my, 0, mx, my, mr * 7);
+  mg.addColorStop(0, "rgba(214,232,255,0.55)");
+  mg.addColorStop(0.1, "rgba(180,208,255,0.22)");
+  mg.addColorStop(0.4, "rgba(110,150,220,0.07)");
+  mg.addColorStop(1, "rgba(70,110,190,0)");
+  g.fillStyle = mg;
+  g.beginPath();
+  g.arc(mx, my, mr * 7, 0, TAU);
+  g.fill();
+
+  g.fillStyle = "#e9f2ff";
+  g.beginPath();
+  g.arc(mx, my, mr, 0, TAU);
+  g.fill();
+
+  g.fillStyle = "rgba(150,178,220,0.4)";
+  g.beginPath(); g.arc(mx - mr * 0.28, my - mr * 0.18, mr * 0.3, 0, TAU); g.fill();
+  g.beginPath(); g.arc(mx + mr * 0.3, my + mr * 0.26, mr * 0.22, 0, TAU); g.fill();
+  g.beginPath(); g.arc(mx - mr * 0.02, my + mr * 0.45, mr * 0.16, 0, TAU); g.fill();
+
+  // дальние звёзды
+  for (let i = 0; i < 150; i++) {
+    const x = Math.random() * W, y = Math.random() * groundY * 0.8;
+    g.fillStyle = "rgba(200,220,255," + rnd(0.08, 0.45).toFixed(3) + ")";
+    g.beginPath();
+    g.arc(x, y, rnd(0.3, 1.1), 0, TAU);
+    g.fill();
+  }
+
+  // лес на горизонте
+  g.fillStyle = "#091426";
+  for (let i = 0; i < 46; i++) {
+    const x = rnd(-20, W + 20);
+    const h = rnd(H * 0.045, H * 0.12);
+    const w = h * 0.33;
+    g.beginPath();
+    g.moveTo(x, groundY - h);
+    g.lineTo(x - w, groundY + 6);
+    g.lineTo(x + w, groundY + 6);
+    g.closePath();
+    g.fill();
+  }
+
+  // дымка у горизонта
+  const hz = g.createLinearGradient(0, groundY - H * 0.08, 0, groundY + 10);
+  hz.addColorStop(0, "rgba(70,100,150,0)");
+  hz.addColorStop(1, "rgba(90,120,170,0.25)");
+  g.fillStyle = hz;
+  g.fillRect(0, groundY - H * 0.08, W, H * 0.09);
+}
+
+function drawGround(g) {
+  const grd = g.createLinearGradient(0, groundY - 10, 0, H);
+  grd.addColorStop(0, "#c6d3e8");
+  grd.addColorStop(0.3, "#adbfd9");
+  grd.addColorStop(1, "#657a9b");
+  g.fillStyle = grd;
+  g.beginPath();
+  g.moveTo(0, groundY + 12);
+  for (let i = 1; i <= 5; i++) {
+    const x = (W * i) / 5;
+    const y = groundY + (i % 2 ? 4 : 16) + Math.sin(i * 1.3) * 4;
+    g.quadraticCurveTo(x - W / 10, groundY + (i % 2 ? 22 : -2), x, y);
+  }
+  g.lineTo(W, H);
+  g.lineTo(0, H);
+  g.closePath();
+  g.fill();
+
+  // искры на насте
+  for (let i = 0; i < 260; i++) {
+    const x = Math.random() * W;
+    const y = rnd(groundY + 12, H);
+    g.fillStyle = "rgba(255,255,255," + rnd(0.05, 0.22).toFixed(3) + ")";
+    g.beginPath();
+    g.arc(x, y, rnd(0.4, 1.4), 0, TAU);
+    g.fill();
+  }
+
+  // тень под ёлкой
+  g.save();
+  g.translate(cx, botY + treeH * 0.02);
+  g.scale(1, 0.3);
+  const sh = g.createRadialGradient(0, 0, 0, 0, 0, halfBase * 1.7);
+  sh.addColorStop(0, "rgba(22,36,64,0.6)");
+  sh.addColorStop(0.5, "rgba(22,36,64,0.28)");
+  sh.addColorStop(1, "rgba(22,36,64,0)");
+  g.fillStyle = sh;
+  g.beginPath();
+  g.arc(0, 0, halfBase * 1.7, 0, TAU);
+  g.fill();
+  g.restore();
+}
+
+/* ---------- ёлка ---------- */
+
+function drawTree(g) {
+  // ствол
+  const tw = Math.max(5, treeH * 0.021);
+  const trunkTop = botY - treeH * 0.14;
+  const trunkBot = botY + treeH * 0.045;
+
+  const tg = g.createLinearGradient(cx - tw, 0, cx + tw, 0);
+  tg.addColorStop(0, "#241408");
+  tg.addColorStop(0.42, "#4a2d15");
+  tg.addColorStop(0.72, "#6a4423");
+  tg.addColorStop(1, "#2a1809");
+  g.fillStyle = tg;
+  g.beginPath();
+  g.moveTo(cx - tw, trunkTop);
+  g.lineTo(cx - tw * 1.3, trunkBot);
+  g.lineTo(cx + tw * 1.3, trunkBot);
+  g.lineTo(cx + tw, trunkTop);
+  g.closePath();
+  g.fill();
+
+  // кора
+  g.strokeStyle = "rgba(18,9,3,0.55)";
+  g.lineWidth = 1;
+  for (let i = 0; i < 10; i++) {
+    const x = cx + rnd(-tw * 0.9, tw * 0.9);
+    const y0 = rnd(trunkTop, trunkBot - treeH * 0.03);
+    g.beginPath();
+    g.moveTo(x, y0);
+    g.lineTo(x + rnd(-1.6, 1.6), y0 + rnd(treeH * 0.02, treeH * 0.05));
+    g.stroke();
+  }
+
+  // тёмная подложка-силуэт
+  const L = 24;
+  g.beginPath();
+  g.moveTo(cx, topY - treeH * 0.012);
+  for (let i = 1; i <= L; i++) {
+    const s = i / L;
+    const r = halfBase * Math.pow(s, 0.93) * (0.9 + Math.sin(i * 2.1) * 0.04);
+    g.lineTo(cx - r, topY + s * treeH);
+  }
+  g.lineTo(cx, botY + treeH * 0.012);
+  for (let i = L; i >= 1; i--) {
+    const s = i / L;
+    const r = halfBase * Math.pow(s, 0.93) * (0.9 + Math.cos(i * 1.7) * 0.04);
+    g.lineTo(cx + r, topY + s * treeH);
+  }
+  g.closePath();
+  const sil = g.createLinearGradient(cx - halfBase, topY, cx + halfBase, botY);
+  sil.addColorStop(0, "#0b2b16");
+  sil.addColorStop(0.55, "#061c0e");
+  sil.addColorStop(1, "#041209");
+  g.fillStyle = sil;
+  g.fill();
+
+  // ярусы лап
+  g.lineCap = "round";
+  g.lineJoin = "round";
+
+  for (let i = 0; i < L; i++) {
+    const s = (i + 0.55) / L;
+    const y = topY + s * treeH;
+    const r = halfBase * Math.pow(s, 0.93) * 1.02;
+
+    for (const side of [-1, 1]) {
+      // основная ветвь
+      drawBough(g, {
+        x0: cx + side * r * 0.05,
+        y0: y - r * 0.05,
+        x1: cx + side * r * rnd(0.96, 1.07),
+        y1: y + r * rnd(0.17, 0.27),
+        droop: r * rnd(0.1, 0.18),
+        s: s, side: side
+      });
+      // ветвь, обращённая к зрителю
+      if (i % 2 === 0) {
+        drawBough(g, {
+          x0: cx + side * r * 0.18,
+          y0: y + r * 0.02,
+          x1: cx + side * r * rnd(0.58, 0.8),
+          y1: y + r * rnd(0.3, 0.44),
+          droop: r * rnd(0.08, 0.14),
+          s: s, side: side
+        });
+      }
+    }
+
+    // центральная лапа
+    if (i % 2 === 1) {
+      drawBough(g, {
+        x0: cx + rnd(-r * 0.18, r * 0.18),
+        y0: y,
+        x1: cx + rnd(-r * 0.42, r * 0.42),
+        y1: y + r * rnd(0.34, 0.46),
+        droop: r * 0.1,
+        s: s, side: 0
+      });
+    }
+  }
+}
+
+function drawBough(g, o) {
+  const x0 = o.x0, y0 = o.y0, x1 = o.x1, y1 = o.y1;
+  const droop = o.droop, s = o.s, side = o.side;
+
+  const mx = (x0 + x1) / 2;
+  const my = (y0 + y1) / 2 + droop;
+
+  const bez = (t) => {
+    const u = 1 - t;
+    return {
+      x: u * u * x0 + 2 * u * t * mx + t * t * x1,
+      y: u * u * y0 + 2 * u * t * my + t * t * y1
+    };
+  };
+  const tan = (t) => {
+    const u = 1 - t;
+    return {
+      x: 2 * u * (mx - x0) + 2 * t * (x1 - mx),
+      y: 2 * u * (my - y0) + 2 * t * (y1 - my)
+    };
+  };
+
+  // стержень
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.quadraticCurveTo(mx, my, x1, y1);
+  g.strokeStyle = "rgba(30,24,12,0.9)";
+  g.lineWidth = Math.max(1, treeH * 0.0045);
+  g.stroke();
+
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  const nl = clamp(treeH * 0.011, 3.5, 11);
+  const count = clamp(Math.round(len / 8), 5, 22);
+
+  for (let k = 0; k < count; k++) {
+    const t = 0.03 + (k / (count - 1)) * 0.95;
+    const p = bez(t);
+    const d = tan(t);
+    const ang = Math.atan2(d.y, d.x);
+
+    // освещённость: кончики светлее, верх светлее, правая сторона чуть ярче
+    const bright = clamp(
+      0.3 + 0.42 * t + 0.16 * (1 - s) +
+      (side > 0 ? 0.05 : 0) + (side === 0 ? 0.07 : 0) +
+      rnd(-0.2, 0.2),
+      0.02, 0.99
+    );
+    g.strokeStyle = NEEDLES[Math.floor(bright * NEEDLES.length)];
+
+    const nl2 = nl * (1.06 - 0.45 * t) * rnd(0.75, 1.25);
+    g.lineWidth = Math.max(0.9, nl2 * 0.14);
+
+    for (const sg of [-1, 1]) {
+      const a = ang + sg * rnd(0.5, 1.05) + 0.12;
+      g.beginPath();
+      g.moveTo(p.x, p.y);
+      g.lineTo(p.x + Math.cos(a) * nl2, p.y + Math.sin(a) * nl2);
+      g.stroke();
+    }
+    if ((k & 1) === 0) {
+      const a = ang + rnd(-0.28, 0.28);
+      g.beginPath();
+      g.moveTo(p.x, p.y);
+      g.lineTo(p.x + Math.cos(a) * nl2 * 0.85, p.y + Math.sin(a) * nl2 * 0.85);
+      g.stroke();
+    }
+  }
+
+  // снег на ветвях (верхняя часть дерева)
+  if (s < 0.7 && Math.random() < 0.5) {
+    g.strokeStyle = "rgba(226,238,255,0.5)";
+    const n = 1 + ((Math.random() * 3) | 0);
+    for (let k = 0; k < n; k++) {
+      const t = rnd(0.5, 0.95);
+      const p = bez(t);
+      const w = nl * rnd(1.0, 1.9);
+      g.lineWidth = Math.max(1, nl * 0.24);
+      g.beginPath();
+      g.moveTo(p.x - w * 0.5, p.y - nl * 0.35);
+      g.quadraticCurveTo(p.x, p.y - nl * 0.8, p.x + w * 0.5, p.y - nl * 0.25);
+      g.stroke();
+    }
+  }
+}
+
+function drawStar(g) {
+  const pts = [];
+  for (let k = 0; k < 10; k++) {
+    const a = -Math.PI / 2 + (k * Math.PI) / 5;
+    const rr = k % 2 === 0 ? starR : starR * 0.44;
+    pts.push([cx + Math.cos(a) * rr, starY + Math.sin(a) * rr]);
+  }
+
+  g.save();
+  g.beginPath();
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  g.closePath();
+  const sg = g.createLinearGradient(cx - starR, starY - starR, cx + starR, starY + starR);
+  sg.addColorStop(0, "#fff6c4");
+  sg.addColorStop(0.5, "#ffd75e");
+  sg.addColorStop(1, "#e89a1c");
+  g.fillStyle = sg;
+  g.shadowColor = "rgba(255,200,80,0.9)";
+  g.shadowBlur = starR * 1.2;
+  g.fill();
+  g.restore();
+
+  g.save();
+  g.strokeStyle = "rgba(255,245,200,0.7)";
+  g.lineWidth = 1.2;
+  g.beginPath();
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  g.closePath();
+  g.stroke();
+  g.restore();
+}
+
+/* ---------- гирлянда ---------- */
+
+function buildGarland() {
+  const turns = 7.5;
+  const N = 900;
+  const s0 = 0.07, s1 = 0.92;
+
+  garland = [];
+  for (let i = 0; i <= N; i++) {
+    const u = i / N;
+    const s = s0 + (s1 - s0) * u;
+    const theta = u * turns * TAU + 2.1;
+    const r = halfBase * Math.pow(s, 0.92) * 0.9;
+    const c2 = Math.cos(theta) * Math.cos(theta);
+    garland.push({
+      x: cx + Math.sin(theta) * r,
+      y: topY + s * treeH + treeH * 0.014 * c2,
+      z: Math.cos(theta)
+    });
+  }
+
+  bulbs = [];
+  const spacing = Math.max(26, treeH * 0.06);
+  const br = Math.max(2.2, treeH * 0.0085);
+  let acc = 0, next = 0;
+
+  for (let i = 1; i < garland.length; i++) {
+    const a = garland[i - 1], b = garland[i];
+    acc += Math.hypot(b.x - a.x, b.y - a.y);
+    if (acc < next) continue;
+    next = acc + spacing * rnd(0.85, 1.2);
+
+    const theta = ((i / N) * turns * TAU) + 2.1;
+    const idx = bulbs.length;
+    bulbs.push({
+      idx: idx,
+      x: b.x + rnd(-1.2, 1.2),
+      y: b.y + br * 0.9 + rnd(-0.6, 1.2),
+      z: b.z,
+      edge: Math.abs(Math.sin(theta)),
+      r: br,
+      c: idx % BULB.length
+    });
+  }
+}
+
+function drawWireLayer(g, front) {
+  g.lineCap = "round";
+  g.lineJoin = "round";
+
+  g.beginPath();
+  let pen = false;
+  for (let i = 0; i < garland.length - 1; i++) {
+    const a = garland[i], b = garland[i + 1];
+    const ok = front ? (a.z > 0 && b.z > 0) : (a.z <= 0 && b.z <= 0);
+    if (ok) {
+      if (!pen) { g.moveTo(a.x, a.y); pen = true; }
+      g.lineTo(b.x, b.y);
+    } else {
+      pen = false;
+    }
+  }
+  g.strokeStyle = front ? "rgba(46,54,42,0.9)" : "rgba(22,28,22,0.7)";
+  g.lineWidth = front ? 1.5 : 1.2;
+  g.stroke();
+
+  for (const b of bulbs) {
+    if (front ? b.z <= 0.02 : b.z > 0.02) continue;
+    g.fillStyle = front ? "rgba(28,32,26,0.95)" : "rgba(16,20,16,0.8)";
+    g.beginPath();
+    g.ellipse(b.x, b.y - b.r * 0.95, b.r * 0.42, b.r * 0.55, 0, 0, TAU);
+    g.fill();
+  }
+}
+
+/* ---------- игрушки ---------- */
+
+function buildOrnaments() {
+  orns = [];
+  const count = Math.round(clamp(treeH * 0.055, 22, 46));
+  let guard = 0;
+
+  while (orns.length < count && guard++ < count * 40) {
+    const s = rnd(0.12, 0.9);
+    const phi = rnd(-1.25, 1.25);
+    const rAt = halfBase * Math.pow(s, 0.92) * 0.9;
+    const x = cx + Math.sin(phi) * rAt;
+    const z = Math.cos(phi);
+    const y = topY + s * treeH + rnd(0, treeH * 0.012);
+    const R = Math.max(5, treeH * 0.019 * rnd(0.8, 1.25)) * (0.72 + 0.28 * z);
+
+    let ok = true;
+    for (const o of orns) {
+      if (Math.hypot(o.x - x, o.y - y) < (o.r + R) * 1.15) { ok = false; break; }
+    }
+    if (!ok) continue;
+
+    orns.push({
+      x: x, y: y, r: R, z: z,
+      c: Math.floor(rnd(0, ORN.length)),
+      phase: rnd(0, TAU),
+      speed: rnd(0.5, 1.4)
+    });
+  }
+  orns.sort((a, b) => a.z - b.z);
+}
+
+function drawOrnaments(t) {
+  for (const o of orns) {
+    const sw = o.r * 2.174;
+
+    // нить
+    ctx.strokeStyle = "rgba(205,218,235,0.4)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(o.x, o.y - o.r * 1.9);
+    ctx.lineTo(o.x, o.y - o.r * 0.98);
+    ctx.stroke();
+
+    // металлический колпачок
+    ctx.fillStyle = "#c9a227";
+    ctx.fillRect(o.x - o.r * 0.2, o.y - o.r * 1.08, o.r * 0.4, o.r * 0.24);
+    ctx.fillStyle = "rgba(255,235,160,0.6)";
+    ctx.fillRect(o.x - o.r * 0.2, o.y - o.r * 1.08, o.r * 0.14, o.r * 0.24);
+
+    // шар
+    ctx.drawImage(ornSprites[o.c], o.x - sw / 2, o.y - sw / 2, sw, sw);
+
+    // редкая вспышка
+    const tw = 0.5 + 0.5 * Math.sin(t * o.speed * 1.8 + o.phase);
+    if (tw > 0.86) {
+      const k = (tw - 0.86) / 0.14;
+      const gs = o.r * 6;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = 0.5 * k;
+      ctx.drawImage(sparkGlow, o.x - gs / 2, o.y - gs / 2, gs, gs);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+    }
+  }
+}
+
+/* ---------- лампочки и звезда ---------- */
+
+function drawBulbs(t) {
+  ctx.globalCompositeOperation = "lighter";
+  for (const b of bulbs) {
+    if (b.z <= 0.02) continue;
+    const k = 0.5 + 0.5 * Math.sin(t * 2.3 - b.idx * 0.42);
+    const kk = 0.25 + 0.75 * k * k;
+    const gs = b.r * (7 + 5 * kk);
+    ctx.globalAlpha = 0.26 + 0.55 * kk;
+    ctx.drawImage(glowSprites[b.c], b.x - gs / 2, b.y - gs / 2, gs, gs);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+
+  for (const b of bulbs) {
+    if (b.z <= 0.02) continue;
+    const k = 0.5 + 0.5 * Math.sin(t * 2.3 - b.idx * 0.42);
+    const kk = 0.25 + 0.75 * k * k;
+    const cs = b.r * 3.4;
+    ctx.globalAlpha = 0.4 + 0.6 * kk;
+    ctx.drawImage(coreSprites[b.c], b.x - cs / 2, b.y - cs / 2, cs, cs);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawStarGlow(t) {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 1.7);
+
+  ctx.globalCompositeOperation = "lighter";
+
+  const gs = starR * (9 + 2.5 * pulse);
+  ctx.globalAlpha = 0.45 + 0.25 * pulse;
+  ctx.drawImage(starGlow, cx - gs / 2, starY - gs / 2, gs, gs);
+
+  ctx.globalAlpha = 0.18 + 0.14 * pulse;
+  ctx.strokeStyle = "#ffe9a8";
+  ctx.lineWidth = 1.4;
+  const rl = starR * (3.4 + 0.8 * pulse);
+  ctx.beginPath();
+  ctx.moveTo(cx - rl, starY);
+  ctx.lineTo(cx + rl, starY);
+  ctx.moveTo(cx, starY - rl);
+  ctx.lineTo(cx, starY + rl);
+  ctx.stroke();
+
+  ctx.globalAlpha = 0.12 + 0.1 * pulse;
+  const rl2 = rl * 0.55 * 0.707;
+  ctx.beginPath();
+  ctx.moveTo(cx - rl2, starY - rl2);
+  ctx.lineTo(cx + rl2, starY + rl2);
+  ctx.moveTo(cx + rl2, starY - rl2);
+  ctx.lineTo(cx - rl2, starY + rl2);
+  ctx.stroke();
+
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
+/* ---------- снег и звёзды ---------- */
+
+function buildSnow() {
+  snow = [];
+  const n = clamp(Math.round((W * H) / 6500), 60, 260);
+  const sf = H / 700;
+  for (let i = 0; i < n; i++) {
+    const depth = rnd(0.35, 1);
+    snow.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: 0.7 + 1.6 * depth,
+      vy: (0.55 + 1.5 * depth) * sf,
+      vx: rnd(-0.3, 0.3) * sf,
+      phase: rnd(0, TAU),
+      a: 0.3 + 0.65 * depth
+    });
+  }
+}
+
+function updateSnow(dt) {
+  for (const f of snow) {
+    f.phase += 0.025 * dt;
+    f.x += (f.vx + Math.sin(f.phase) * 0.4) * dt;
+    f.y += f.vy * dt;
+    if (f.y > H + 10) { f.y = -10; f.x = Math.random() * W; }
+    if (f.x < -10) f.x = W + 10;
+    else if (f.x > W + 10) f.x = -10;
+  }
+}
+
+function drawSnow() {
+  for (const f of snow) {
+    ctx.fillStyle = "rgba(235,244,255," + f.a.toFixed(3) + ")";
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r, 0, TAU);
+    ctx.fill();
+  }
+}
+
+function buildTwinkles() {
+  twinkles = [];
+  for (let i = 0; i < 80; i++) {
+    twinkles.push({
+      x: Math.random() * W,
+      y: Math.random() * topY * 0.9,
+      r: rnd(0.4, 1.4),
+      phase: rnd(0, TAU),
+      speed: rnd(0.6, 2.2)
+    });
+  }
+}
+
+/* ---------- надписи ---------- */
+
+function drawText() {
+  const now = new Date();
+  let sub;
+
+  if (now.getMonth() === 0 && now.getDate() === 1 && now.getHours() < 1) {
+    sub = "Счастья, здоровья и удачи!";
+  } else {
+    const target = new Date(now.getFullYear() + 1, 0, 1);
+    let left = Math.max(0, Math.floor((target - now) / 1000));
+    const d = Math.floor(left / 86400); left %= 86400;
+    const hh = Math.floor(left / 3600); left %= 3600;
+    const mm = Math.floor(left / 60);
+    const ss = left % 60;
+    sub = "до " + target.getFullYear() + ": " + d + " д " +
+          pad2(hh) + ":" + pad2(mm) + ":" + pad2(ss);
+  }
+
+  const base = Math.min(W, H);
+  const f1 = Math.max(20, base * 0.06);
+  const f2 = Math.max(12, base * 0.028);
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  ctx.save();
+  ctx.shadowColor = "rgba(120,190,255,0.65)";
+  ctx.shadowBlur = f1 * 0.5;
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "800 " + f1 + "px -apple-system, 'Segoe UI', Roboto, Helvetica, sans-serif";
+  ctx.fillText("С НОВЫМ ГОДОМ!", W / 2, H * 0.08);
+  ctx.restore();
+
+  ctx.save();
+  ctx.shadowColor = "rgba(80,170,255,0.5)";
+  ctx.shadowBlur = f2;
+  ctx.fillStyle = "#9fe0ff";
+  ctx.font = "600 " + f2 + "px ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
+  ctx.fillText(sub, W / 2, H * 0.08 + f1 * 0.95);
+  ctx.restore();
+}
+
+/* ---------- кадр ---------- */
+
+function draw(t, dt) {
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(bgCanvas, 0, 0, W, H);
+
+  // мерцание звёзд в небе над ёлкой
+  for (const st of twinkles) {
+    const a = 0.2 + 0.6 * (0.5 + 0.5 * Math.sin(t * st.speed + st.phase));
+    ctx.fillStyle = "rgba(214,230,255," + a.toFixed(3) + ")";
+    ctx.beginPath();
+    ctx.arc(st.x, st.y, st.r, 0, TAU);
+    ctx.fill();
+  }
+
+  // лампочки с задней стороны, выглядывающие у края
+  ctx.globalCompositeOperation = "lighter";
+  for (const b of bulbs) {
+    if (b.z > 0.02 || b.edge < 0.78) continue;
+    const k = 0.5 + 0.5 * Math.sin(t * 2.3 - b.idx * 0.42);
+    const gs = b.r * 6;
+    ctx.globalAlpha = 0.08 + 0.12 * k;
+    ctx.drawImage(glowSprites[b.c], b.x - gs / 2, b.y - gs / 2, gs, gs);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+
+  // провода передней части гирлянды
+  ctx.drawImage(wireCanvas, 0, 0, W, H);
+
+  drawOrnaments(t);
+  drawBulbs(t);
+  drawStarGlow(t);
+  drawText();
+
+  updateSnow(dt);
+  drawSnow();
+}
+
+/* ---------- запуск ---------- */
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!lastT) lastT = now;
+  const dt = Math.min((now - lastT) / 16.667, 3);
+  lastT = now;
+  draw(now / 1000, dt);
+}
+
+let resizeTimer = 0;
+function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    build();
+  }, 120);
+}
+
+DPR = Math.min(window.devicePixelRatio || 1, 2);
+W = window.innerWidth;
+H = window.innerHeight;
+cv.width = Math.round(W * DPR);
+cv.height = Math.round(H * DPR);
+ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+build();
+window.addEventListener("resize", onResize);
+window.addEventListener("orientationchange", onResize);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
